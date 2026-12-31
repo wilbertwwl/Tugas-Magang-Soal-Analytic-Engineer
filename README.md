@@ -3,9 +3,9 @@
 ## Menjalankan
     python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
     pip install -r requirements.txt
-    cp .env.example .env          # isi API key
-    docker compose up -d          # atau pakai Supabase
-    python -m src.acquire         # 60 request (5 negara x 6 tahun x 2 arus)
+    cp .env.example .env          
+    docker compose up -d          
+    python -m src.acquire         
     python -m src.export
 
 ## Perilaku akuisisi
@@ -24,6 +24,5 @@ Kelengkapan per tahun dinilai terpisah pada tahap analisis.
 - `--refresh` memperbarui dan menambah baris, tidak menghapus baris yang sudah hilang di sumber.
 - Data kosong dapat berarti belum dilaporkan, bukan bernilai nol.
 
-## Tes
-    createdb trade_test
-    TEST_DATABASE_URL=postgresql://... pytest    # tabel di database ini akan DIHAPUS
+## Link Deploy
+- https://analysis-ekspor.streamlit.app/
