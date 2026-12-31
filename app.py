@@ -1,65 +1,14 @@
 """Dashboard potensi ekspor Indonesia. Jalankan: streamlit run app.py"""
-from pathlib import Path
-
-import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from sklearn.cluster import KMeans
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error, silhouette_score
-from sklearn.preprocessing import StandardScaler
 
-from src.analysis import compute_scores
+from src import chatbot, pipeline
+from src.pipeline import KEY, WEIGHTS
 
-WEIGHTS = {"Nilai": ("val_norm", 35), "Pertumbuhan": ("growth_norm", 25),
-           "Konsistensi": ("cons_norm", 20), "Kelengkapan": ("comp_norm", 20)}
-KEY = ["partner", "hs_code"]
 st.set_page_config(page_title="Potensi Ekspor Indonesia", layout="wide")
-
-
-@st.cache_data
-def load():
-    df = pd.read_csv(Path(__file__).parent / "data/processed/trade_data.csv")
-    exp = df[df.trade_flow == "Export"]
-    years = sorted(exp.year.unique().tolist())
-    base = compute_scores(exp, years)
-    top = base.iloc[0]
-    scen = {
-        "Tahun terakhir tidak tersedia": compute_scores(exp, years[:-1]),
-        f"Nilai {years[-1]} peringkat 1 naik 100%": compute_scores(
-            exp, years, boost=(top.partner, int(top.hs_code), years[-1], 2.0)),
-        "Tanpa indikator konsistensi": compute_scores(
-            exp, years, weights={"value": 0.45, "growth": 0.30, "completeness": 0.25}),
-    }
-    return df, exp, years, base, scen
-
-
-@st.cache_data
-def models(exp, years, base):
-    c = base[base.completeness >= 0.5].copy()
-    X = StandardScaler().fit_transform(c[[v for v, _ in WEIGHTS.values()]])
-    fits = {k: KMeans(k, random_state=42, n_init=10).fit_predict(X) for k in (3, 4, 5, 6)}
-    sil = {k: silhouette_score(X, v) for k, v in fits.items()}
-    c["cluster"] = fits[max(sil, key=sil.get)].astype(str)
-
-    piv = exp.pivot_table(index=KEY, columns="year", values="trade_value", aggfunc="sum").reindex(columns=years).fillna(0)
-    lags = ["lag1", "lag2", "lag3"]
-    frames = []
-    for i in range(3, len(years)):
-        f = pd.DataFrame({f"lag{n}": np.log1p(piv[years[i - n]]) for n in (1, 2, 3)})
-        f["target"], f["actual"], f["year"] = np.log1p(piv[years[i]]), piv[years[i]], years[i]
-        frames.append(f)
-    panel = pd.concat(frames)
-    train, test = panel[panel.year < years[-1]], panel[panel.year == years[-1]]
-    rf = RandomForestRegressor(n_estimators=150, max_depth=10, random_state=42, n_jobs=-1)
-    rf.fit(train[lags], train.target)
-    evals = []
-    for name, p in {"Random Forest": rf.predict(test[lags]), "Baseline (= tahun lalu)": test.lag1.values}.items():
-        usd = np.expm1(np.clip(p, 0, None))
-        evals.append({"Model": name, "MAE (USD)": mean_absolute_error(test.actual, usd),
-                      "RMSE (USD)": root_mean_squared_error(test.actual, usd), "R² (log)": r2_score(test.target, p)})
-    return c, sil, pd.DataFrame(evals)
+load = st.cache_data(pipeline.load)
+models = st.cache_data(pipeline.models)
 
 
 def label(d):
@@ -69,7 +18,7 @@ def label(d):
 df, exp, years, base, scen = load()
 clusters, sil, evals = models(exp, years, base)
 last, prev = years[-1], years[-2]
-t = st.tabs(["Ringkasan", "Tren ekspor", "Potensi ekspor", "Machine learning", "Rekomendasi & uji"])
+t = st.tabs(["Ringkasan", "Tren ekspor", "Potensi ekspor", "Machine learning", "Rekomendasi & uji", "Tanya AI"])
 
 with t[0]:
     y = df.groupby(["year", "trade_flow"]).trade_value.sum().unstack()
@@ -128,3 +77,26 @@ with t[4]:
         keep = int((m.rank_baru <= 5).sum())
         st.markdown(f"**{name}:** {keep} dari 5 tetap di 5 besar")
         st.dataframe(m[["partner", "produk", "rank", "rank_baru"]], hide_index=True)
+
+with t[5]:
+    st.subheader("Tanya tentang hasil analisis")
+    st.caption("Jawaban AI bisa salah. Cocokkan angkanya dengan tab lain.")
+    key = chatbot.get_key()
+    if not key:
+        st.info("Isi GEMINI_API_KEY di .env (lokal) atau Secrets (Streamlit Cloud).")
+    history = st.session_state.setdefault("chat", [])
+    with st.form("tanya", clear_on_submit=True):
+        q = st.text_input("Pertanyaan", placeholder="Mengapa ferro-alloys ke China direkomendasikan?")
+        sent = st.form_submit_button("Kirim", disabled=not key)
+    if sent and q.strip():
+        context = chatbot.build_context(q, base, scen, evals)
+        try:
+            with st.spinner("Menyusun jawaban..."):
+                history.append((q, chatbot.ask(q, context, key, history), context))
+        except Exception as e:
+            st.error(f"Gagal menghubungi Gemini ({type(e).__name__}). Cek key, kuota, atau nama model.")
+    for question, answer, context in reversed(history):
+        st.markdown(f"**Anda:** {question}")
+        st.markdown(answer.replace("$", "\\$"))
+        with st.expander("Data yang diberikan ke AI"):
+            st.code(context, language="json")
